@@ -340,10 +340,13 @@ class StorageModule(OpenStackModule):
                 if not storage_id:
                     self.fail_json(msg="host name from storage specific metadata is required")
                 self.exit_json(changed=True, msg=f"[CHECK MODE] Would remove storage system {storage_id}")
+                return
             elif state == "present" and not storage_id and host:
                 self.exit_json(changed=True, msg=f"[CHECK MODE] Would register {stype} storage system {host}")
+                return
             elif state == "present" and storage_id and body:
                 self.exit_json(changed=True, msg=f"[CHECK MODE] Would update storage system {storage_id}")
+                return
 
         result = storage_ops(
             module=self,
