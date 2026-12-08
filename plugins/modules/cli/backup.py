@@ -37,8 +37,19 @@ options:
     type: str
   preserve:
     description:
-      - Number of previous backups to preserve during cleanup.
+      - Number of previous backups to preserve during cleanup (backup rotation).
+      - Valid range is 1-60. The CLI default is 10.
     type: int
+  nfs_server:
+    description:
+      - NFS server address to transfer the backup archive to.
+      - Requires C(nfs_path).
+    type: str
+  nfs_path:
+    description:
+      - Exported path on the NFS server (for example C(/exports/backups)).
+      - Required when C(nfs_server) is specified.
+    type: str
   mode:
     description:
       - Mode of logging. Use C(silent) to suppress output or C(verbose) for
@@ -102,6 +113,25 @@ EXAMPLES = '''
     - name: "Show output"
       debug:
         var: result
+
+- name: "PowerVC Backup - transfer archive to NFS server"
+  hosts: localhost
+  vars_files:
+    - ../vars/powervc.yml
+    - ../vars/secret.yml
+  tasks:
+    - name: "Take a backup and transfer it to an NFS server"
+      ibm.powervc.cli.backup:
+        login_host: "{{ ipaddress }}"
+        login_user: "{{ pvc_user }}"
+        login_password: "{{ pvcroot_password }}"
+        cluster: "{{ cluster_name }}"
+        nfs_server: "{{ backup_nfs_server }}"
+        nfs_path: "{{ backup_nfs_path }}"
+      register: result
+    - name: "Show output"
+      debug:
+        var: result
 '''
 
 RETURN = '''
@@ -130,13 +160,16 @@ from ansible_collections.ibm.powervc.plugins.module_utils.connection import Conn
 from ansible.module_utils.basic import AnsibleModule
 
 
-def construct_command(cluster_name, mode=None, preserve=None):
+def construct_command(cluster_name, mode=None, preserve=None,
+                      nfs_server=None, nfs_path=None):
     '''
     Construct the backup command from the given parameters.
 
     :param str cluster_name: cluster name
     :param str mode: backup mode (silent or verbose)
     :param int preserve: number of backups to retain
+    :param str nfs_server: NFS server to transfer the archive to
+    :param str nfs_path: exported path on the NFS server
     :return str|None command: constructed command string
     '''
     command = None
@@ -148,6 +181,9 @@ def construct_command(cluster_name, mode=None, preserve=None):
             command += " --verbose"
         if preserve is not None:
             command += f" -b {int(preserve)}"
+        if nfs_server:
+            command += f" --nfs-server {shlex.quote(nfs_server)}"
+            command += f" --nfs-path {shlex.quote(nfs_path)}"
     return command
 
 
@@ -163,8 +199,17 @@ def run_backup(module):
     password = module.params['login_password']
     preserve = module.params['preserve']
     cluster_name = module.params['cluster']
+    nfs_server = module.params['nfs_server']
+    nfs_path = module.params['nfs_path']
 
-    command = construct_command(cluster_name, mode, preserve)
+    if preserve is not None and not 1 <= preserve <= 60:
+        module.fail_json(
+            changed=False,
+            msg="preserve must be between 1 and 60"
+        )
+
+    command = construct_command(
+        cluster_name, mode, preserve, nfs_server, nfs_path)
 
     if command is None:
         module.fail_json(
@@ -229,7 +274,11 @@ def main():
             # embedding in the shell command
             preserve=dict(type='int', required=False, default=None),
             cluster=dict(type='str', required=True),
+            nfs_server=dict(type='str', required=False, default=None),
+            nfs_path=dict(type='str', required=False, default=None),
         ),
+        # --nfs-path is required by the CLI when --nfs-server is specified
+        required_by={'nfs_server': 'nfs_path'},
         # F5: write path is guarded by module.check_mode inside run_backup()
         supports_check_mode=True
     )

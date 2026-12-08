@@ -60,3 +60,26 @@
     - name: "Show output"
       debug:
         var: result
+
+
+- name: "PowerVC Backup - transfer archive to NFS server"
+  hosts: localhost
+  vars_files:
+    - ../vars/powervc.yml
+    - ../vars/secret.yml
+
+  tasks:
+    - name: "Take a backup and transfer the archive to an NFS server"
+      ibm.powervc.cli.backup:
+        login_host: "{{ ipaddress }}"
+        login_user: "{{ pvc_user }}"
+        login_password: "{{ pvcroot_password }}"
+        cluster: "{{ cluster_name }}"
+        nfs_server: "{{ backup_nfs_server }}"
+        nfs_path: "{{ backup_nfs_path }}"
+      register: result
+
+    - name: "Show output"
+      debug:
+        var: result
+

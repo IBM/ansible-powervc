@@ -142,6 +142,13 @@ options:
         opsmgr-only update). Mutually exclusive with C(ifix_isopath).
     required: false
     type: str
+  forcesync:
+    description:
+      - Use with C(prepare_isopath) to force remount/sync of the ISO to other
+        nodes if it is not mounted.
+    required: false
+    type: bool
+    default: false
   http_username:
     description:
       - Username for HTTP Basic Authentication when C(prepare_isopath) is a URL.
@@ -388,6 +395,25 @@ EXAMPLES = """
     - debug:
         var: result
 
+# Example 10a: Prepare system and force remount/sync of the ISO to other nodes
+- name: "Prepare system for update with forcesync"
+  hosts: localhost
+  vars_files:
+    - ../vars/powervc.yml
+    - ../vars/secret.yml
+  tasks:
+    - name: "Run ISO preparation with --forcesync"
+      ibm.powervc.cli.update:
+        login_host: "{{ ipaddress }}"
+        login_user: "{{ pvc_user }}"
+        login_password: "{{ pvcroot_password }}"
+        cluster: "{{ cluster_name }}"
+        prepare_isopath: "{{ update_prepare_isopath }}"
+        forcesync: true
+      register: result
+    - debug:
+        var: result
+
 # Example 11: Prepare system by downloading ISO from URL
 - name: "Prepare system for update (URL)"
   hosts: localhost
@@ -523,6 +549,8 @@ def construct_command(params):
     # ---------------- PREPARE ISO ----------------
     if params.get("prepare_isopath"):
         command += f" --prepare {params['prepare_isopath']}"
+        if params.get("forcesync"):
+            command += " --forcesync"
         if params.get("http_username"):
             command += f" --username {params['http_username']}"
         if params.get("http_password"):
@@ -605,6 +633,7 @@ def run_cli_command():
             verbose=dict(type="bool", default=False),
             ifix_isopath=dict(type="str"),
             prepare_isopath=dict(type="str"),
+            forcesync=dict(type="bool", default=False),
             http_username=dict(type="str"),
             http_password=dict(type="str", no_log=True),
             download_only=dict(type="bool", default=False),
@@ -674,6 +703,13 @@ def run_cli_command():
                 changed=False,
                 failed=True,
                 msg="download_destination requires prepare_isopath to be set.",
+            )
+
+        if p.get("forcesync") and not p.get("prepare_isopath"):
+            module.fail_json(
+                changed=False,
+                failed=True,
+                msg="forcesync requires prepare_isopath to be set.",
             )
 
         # http_username / http_password are only meaningful with prepare_isopath
