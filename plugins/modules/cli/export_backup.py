@@ -7,7 +7,7 @@ ANSIBLE_METADATA = {'metadata_version': '1.1',
 
 DOCUMENTATION = '''
 ---
-module: external_backup
+module: export_backup
 author:
     - Fredolin Brone
 short_description: Copy a PowerVC backup to an external storage target
@@ -15,9 +15,11 @@ description:
   - This module copies an existing PowerVC local backup to an external storage
     target to ensure backup data is preserved outside the PowerVC appliance.
   - Supported targets are C(nfs) and C(cos) (IBM Cloud Object Storage).
-  - For NFS, the remote filesystem is mounted only for the duration of the copy
-    and immediately unmounted once the transfer is complete. This avoids a
-    permanent NFS dependency on the PowerVC nodes.
+  - For NFS, the remote filesystem is mounted (C(pvcmount mount)) only for the
+    duration of the copy and immediately unmounted (C(pvcmount unmount)) once
+    the transfer is complete. This avoids a permanent NFS dependency on the
+    PowerVC nodes. The PowerVC restricted shell has no C(mount), C(umount) or
+    C(sudo), so C(pvcmount) is used instead.
   - A failed unmount is treated as a fatal error even when the backup copy
     succeeded, because a mounted NFS share left on a PowerVC node violates the
     core requirement of this feature.
@@ -74,19 +76,18 @@ options:
     type: str
   nfs_mount_point:
     description:
-      - Temporary local directory on the PowerVC Controller to use as the NFS
-        mount point. Created automatically if it does not exist.
-      - The directory is unmounted immediately after the copy. It is not
-        deleted; the mount point is left in place for reuse on future runs.
-      - Defaults to C(/mnt/powervc_external_backup).
+      - Local directory on the PowerVC Controller passed to
+        C(pvcmount --mount-point).
+      - The share is unmounted with C(pvcmount unmount) immediately after the
+        copy.
+      - Defaults to C(/powervchome/mnt/), the C(pvcmount) default.
     required: false
     type: str
-    default: /mnt/powervc_external_backup
+    default: /powervchome/mnt/
   nfs_options:
     description:
-      - Extra mount options forwarded to the C(mount -o) flag (e.g.
-        C(rw,sync,soft,timeo=30)). Passed verbatim; leave empty to use
-        system defaults.
+      - Not supported. C(pvcmount) accepts no mount options; the module fails
+        if a non-empty value is given. Kept for backward compatibility.
     required: false
     type: str
     default: ''
@@ -128,14 +129,14 @@ options:
 '''
 
 EXAMPLES = '''
-- name: "External backup to NFS"
+- name: "Export backup to NFS"
   hosts: localhost
   vars_files:
     - ../vars/powervc.yml
     - ../vars/secret.yml
   tasks:
     - name: "Copy latest backup to NFS share"
-      ibm.powervc.cli.external_backup:
+      ibm.powervc.cli.export_backup:
         login_host: "{{ ipaddress }}"
         login_user: "{{ pvc_user }}"
         login_password: "{{ pvcroot_password }}"
@@ -152,14 +153,14 @@ EXAMPLES = '''
         var: result
 
 
-- name: "External backup to IBM Cloud Object Storage"
+- name: "Export backup to IBM Cloud Object Storage"
   hosts: localhost
   vars_files:
     - ../vars/powervc.yml
     - ../vars/secret.yml
   tasks:
     - name: "Upload latest backup to COS bucket"
-      ibm.powervc.cli.external_backup:
+      ibm.powervc.cli.export_backup:
         login_host: "{{ ipaddress }}"
         login_user: "{{ pvc_user }}"
         login_password: "{{ pvcroot_password }}"
@@ -179,7 +180,7 @@ EXAMPLES = '''
 
 RETURN = '''
 changed:
-  description: Whether the external backup copy was carried out.
+  description: Whether the export backup was carried out.
   returned: always
   type: bool
 target_type:
@@ -218,61 +219,46 @@ from ansible.module_utils.basic import AnsibleModule
 
 def _build_latest_cmd(backup_dir):
     """
-    Return a shell command that prints the absolute path of the
-    most-recently-modified entry (file or directory) directly inside
-    ``backup_dir``, with no trailing newline noise.
+    Return a shell command that lists the entries (files or directories)
+    directly inside ``backup_dir``, newest first.
 
-    ``ls -1td`` lists immediate children sorted by modification time,
-    newest first.  ``head -1`` keeps only the first line.  The result is
-    the path of the latest backup entry.
+    The PowerVC restricted shell rejects ``head -1`` ("Invalid option in
+    restricted shell"), so no pipe is used; the caller picks the first line.
 
     ``backup_dir`` is shell-quoted to handle paths with spaces or special
     characters.
     """
-    return f"ls -1td {shlex.quote(backup_dir)}/* | head -1"
+    return f"ls -1t {shlex.quote(backup_dir)}"
 
 
-def _build_nfs_commands(latest_path, nfs_server, nfs_export,
-                        mount_point, nfs_options):
+def _build_nfs_commands(latest_path, nfs_server, nfs_export, mount_point):
     """
     Return the ordered list of shell commands for the NFS workflow:
-      1. mkdir -p  <mount_point>
-      2. mount [-o <options>] <server>:<export> <mount_point>
-      3. cp -rp    <latest_path> <mount_point>/
-      4. umount    <mount_point>
+      1. pvcmount mount --server <server> --export <export> --mount-point <mp>
+      2. cp -rp    <latest_path> <mount_point>/
+      3. pvcmount unmount --mount-point <mount_point>
 
-    The mount-point directory is created if absent but intentionally left in
-    place after unmounting.  Deleting it is not part of the requirement and
-    would fail when the directory is still in use or when the operator
-    chooses to reuse the same path across runs.
+    The PowerVC restricted shell has no ``mount``/``umount``/``sudo``;
+    ``pvcmount`` is the supported NFS mount manager.
 
     ``latest_path`` is the resolved absolute path of the single backup entry
-    to copy (produced by ``_build_latest_cmd``).
+    to copy (produced by ``_resolve_latest_backup``).
 
-    All variable components are shell-quoted with ``shlex.quote``.  Note that
-    ``nfs_options`` is a comma-separated option string passed directly to
-    ``mount -o``; it is quoted as a single token so its value is treated
-    literally by the shell.
+    All variable components are shell-quoted with ``shlex.quote``.
     """
     q_mp = shlex.quote(mount_point)
     q_latest = shlex.quote(latest_path)
     q_server = shlex.quote(nfs_server)
     q_export = shlex.quote(nfs_export)
 
-    mkdir_cmd = f"mkdir -p {q_mp}"
-
-    if nfs_options:
-        mount_cmd = (
-            f"mount -t nfs -o {shlex.quote(nfs_options)} "
-            f"{q_server}:{q_export} {q_mp}"
-        )
-    else:
-        mount_cmd = f"mount -t nfs {q_server}:{q_export} {q_mp}"
-
+    mount_cmd = (
+        f"pvcmount mount --server {q_server} --export {q_export} "
+        f"--mount-point {q_mp}"
+    )
     copy_cmd = f"cp -rp {q_latest} {q_mp}/"
-    umount_cmd = f"umount {q_mp}"
+    umount_cmd = f"pvcmount unmount --mount-point {q_mp}"
 
-    return [mkdir_cmd, mount_cmd, copy_cmd, umount_cmd]
+    return [mount_cmd, copy_cmd, umount_cmd]
 
 
 def _build_cos_command(latest_path, cos_endpoint, cos_bucket,
@@ -326,6 +312,12 @@ def _validate_nfs_params(module):
         module.fail_json(
             changed=False,
             msg=f"target_type=nfs requires: {', '.join(missing)}"
+        )
+    if module.params.get('nfs_options'):
+        module.fail_json(
+            changed=False,
+            msg="nfs_options is not supported: pvcmount does not accept "
+                "mount options"
         )
 
 
@@ -396,19 +388,23 @@ def _resolve_latest_backup(module, connection, backup_dir):
     """
     Run ``_build_latest_cmd`` on the controller and return the resolved path.
 
+    ``ls -1t`` prints names newest first; the first line is joined to
+    ``backup_dir``.
+
     Fails with a descriptive message when:
-    - the command returns a non-zero exit code (e.g. backup_dir is empty)
+    - the command returns a non-zero exit code
     - the command output is blank after stripping whitespace
     """
     cmd = _build_latest_cmd(backup_dir)
     lines = _run_command(module, connection, cmd, "Resolve latest backup")
-    latest = lines[0].strip() if lines else ""
-    if not latest:
+    name = lines[0].strip() if lines else ""
+    # Connection.run() substitutes this text when stdout is empty.
+    if not name or name == "The command did not return any output":
         module.fail_json(
             changed=False,
             msg=f"No backup entries found in '{backup_dir}'"
         )
-    return latest
+    return f"{backup_dir.rstrip('/')}/{name}"
 
 
 def run_nfs_backup(module, connection):
@@ -425,24 +421,20 @@ def run_nfs_backup(module, connection):
     nfs_server = module.params['nfs_server']
     nfs_export = module.params['nfs_export']
     mount_point = module.params['nfs_mount_point']
-    nfs_options = module.params.get('nfs_options') or ''
-
     all_output = []
 
     # Step 0: resolve the latest backup entry before mounting anything
     latest_path = _resolve_latest_backup(module, connection, backup_dir)
 
-    mkdir_cmd, mount_cmd, copy_cmd, umount_cmd = _build_nfs_commands(
-        latest_path, nfs_server, nfs_export, mount_point, nfs_options
+    mount_cmd, copy_cmd, umount_cmd = _build_nfs_commands(
+        latest_path, nfs_server, nfs_export, mount_point
     )
 
-    # Steps 1 & 2: setup — fail immediately on error (nothing to clean up yet)
-    all_output.extend(_run_command(module, connection, mkdir_cmd,
-                                   "Create mount point"))
+    # Step 1: mount — fail immediately on error (nothing to clean up yet)
     all_output.extend(_run_command(module, connection, mount_cmd,
                                    "Mount NFS share"))
 
-    # Step 3: copy — run, but hold any failure until after cleanup
+    # Step 2: copy — run, but hold any failure until after cleanup
     copy_failure = None
     connection.cmd = copy_cmd
     try:
@@ -463,7 +455,7 @@ def run_nfs_backup(module, connection):
             }
     all_output.extend(copy_out)
 
-    # Step 4: unmount — always run regardless of copy outcome
+    # Step 3: unmount — always run regardless of copy outcome
     umount_rc, umount_out = _run_command_tolerant(connection, umount_cmd)
     all_output.extend(umount_out)
 
@@ -478,7 +470,7 @@ def run_nfs_backup(module, connection):
         stderr_str = "\n".join(umount_out) if isinstance(umount_out, list) else str(umount_out)
         module.fail_json(
             changed=False,
-            msg=f"umount of {mount_point} failed (rc={umount_rc}); "
+            msg=f"pvcmount unmount of {mount_point} failed (rc={umount_rc}); "
                 "NFS share may still be mounted — manual cleanup required",
             rc=umount_rc,
             stderr=stderr_str
@@ -511,7 +503,7 @@ def run_cos_backup(module, connection):
     return latest_path, output
 
 
-def run_external_backup(module):
+def run_export_backup(module):
     """
     Entry point called by main().
     """
@@ -553,7 +545,7 @@ def run_external_backup(module):
         latest_backup=latest_path,
         stdout_lines=all_output,
         msg=(
-            f"External backup to '{target_type}' completed successfully "
+            f"Export backup to '{target_type}' completed successfully "
             f"(latest backup: '{latest_path}')"
         )
     )
@@ -574,7 +566,7 @@ def main():
             nfs_server=dict(type='str', required=False, default=None),
             nfs_export=dict(type='str', required=False, default=None),
             nfs_mount_point=dict(type='str', required=False,
-                                 default='/mnt/powervc_external_backup'),
+                                 default='/powervchome/mnt/'),
             nfs_options=dict(type='str', required=False, default=''),
             # COS parameters
             cos_endpoint=dict(type='str', required=False, default=None),
@@ -587,7 +579,7 @@ def main():
         ),
         supports_check_mode=True
     )
-    run_external_backup(module)
+    run_export_backup(module)
 
 
 if __name__ == '__main__':
