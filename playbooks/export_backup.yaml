@@ -1,7 +1,7 @@
 ---
-# external_backup.yaml
+# export_backup.yaml
 #
-# All external-backup scenarios in one file.  Run only the play you need by
+# All export-backup scenarios in one file.  Run only the play you need by
 # using ansible-playbook --tags or by referencing this file directly and
 # letting Ansible prompt you to choose the target type.
 #
@@ -38,7 +38,7 @@
 
   tasks:
     - name: "Copy PowerVC backup to NFS share (mount, copy, unmount)"
-      ibm.powervc.cli.external_backup:
+      ibm.powervc.cli.export_backup:
         login_host: "{{ ipaddress }}"
         login_user: "{{ pvc_user }}"
         login_password: "{{ pvcroot_password }}"
@@ -67,7 +67,7 @@
 
   tasks:
     - name: "Upload PowerVC backup to IBM COS bucket"
-      ibm.powervc.cli.external_backup:
+      ibm.powervc.cli.export_backup:
         login_host: "{{ ipaddress }}"
         login_user: "{{ pvc_user }}"
         login_password: "{{ pvcroot_password }}"
@@ -110,7 +110,7 @@
         var: backup_result
 
     - name: "Step 2 — Copy latest backup to NFS share (mount, copy, unmount)"
-      ibm.powervc.cli.external_backup:
+      ibm.powervc.cli.export_backup:
         login_host: "{{ ipaddress }}"
         login_user: "{{ pvc_user }}"
         login_password: "{{ pvcroot_password }}"
@@ -152,7 +152,7 @@
         var: backup_result
 
     - name: "Step 2 — Upload PowerVC backup to IBM COS bucket"
-      ibm.powervc.cli.external_backup:
+      ibm.powervc.cli.export_backup:
         login_host:     "{{ ipaddress }}"
         login_user:     "{{ pvc_user }}"
         login_password: "{{ pvcroot_password }}"
