@@ -244,6 +244,30 @@
         var: result
 
 
+# Example 10a: Prepare system and force remount/sync of ISO to other nodes
+- name: "PowerVC Update - Prepare System (Force Sync)"
+  hosts: localhost
+  vars_files:
+    - ../vars/powervc.yml
+    - ../vars/secret.yml
+
+  tasks:
+    - name: "Run ISO preparation and force remount/sync of ISO to other nodes"
+      ibm.powervc.cli.update:
+        login_host: "{{ ipaddress }}"
+        login_user: "{{ pvc_user }}"
+        login_password: "{{ pvcroot_password }}"
+        cluster: "{{ cluster_name }}"
+        prepare_isopath: "{{ update_prepare_isopath }}"
+        forcesync: "{{ update_forcesync }}"
+        state: present
+      register: result
+
+    - name: "Show result"
+      debug:
+        var: result
+
+
 # Example 11: Prepare system by downloading ISO from URL
 - name: "PowerVC Update - Prepare System (URL Download)"
   hosts: localhost
