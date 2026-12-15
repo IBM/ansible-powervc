@@ -1,14 +1,13 @@
 import pytest
 from unittest import mock
 
-from ansible_collections.ibm.powervc.plugins.modules import pin_vm
+from ansible_collections.ibm.powervc.plugins.modules import manage_volume
 
 
-TEST_VM_NAME = "test_vm"
-TEST_VM_ID = "test_vm_id"
+TEST_VOL_ID = "test_volume_id"
+TEST_HOST = "test_host"
 TEST_AUTH_TOKEN = "test_auth_token"
 TEST_TENANT_ID = "test_tenant_id"
-TEST_PIN_TYPE = "soft_pin"
 TEST_RESULT = {"status": "success"}
 
 
@@ -17,16 +16,14 @@ def module():
     module = mock.Mock()
 
     module.params = {
-        "name": None,
-        "id": TEST_VM_ID,
-        "pin_type": TEST_PIN_TYPE,
+        "id": TEST_VOL_ID,
+        "host_metadata_name": TEST_HOST,
     }
 
     module.conn = mock.Mock()
     module.conn.auth_token = TEST_AUTH_TOKEN
+    module.conn.session = mock.Mock()
     module.conn.session.get_project_id.return_value = TEST_TENANT_ID
-
-    module.conn.compute.find_server.return_value.id = TEST_VM_ID
 
     module.exit_json = mock.Mock()
     module.fail_json = mock.Mock()
@@ -35,110 +32,65 @@ def module():
 
 
 @pytest.fixture
-def mock_pin_ops(monkeypatch):
+def mock_manage_ops(monkeypatch):
     mock_ops = mock.Mock()
 
     monkeypatch.setattr(
-        pin_vm,
-        "pin_ops",
+        manage_volume,
+        "manage_ops",
         mock_ops,
     )
 
     return mock_ops
 
 
-def test_vm_success(module, mock_pin_ops):
-    mock_pin_ops.return_value = TEST_RESULT
+# Verifies that a volume is managed successfully.
+def test_run_success(module, mock_manage_ops):
+    mock_manage_ops.return_value = TEST_RESULT
 
-    pin_vm.PinOpsModule.run(module)
+    manage_volume.ManageVolModule.run(module)
+
+    mock_manage_ops.assert_called_once_with(
+        module,
+        module.conn,
+        TEST_AUTH_TOKEN,
+        TEST_TENANT_ID,
+        TEST_VOL_ID,
+        TEST_HOST,
+    )
 
     module.exit_json.assert_called_once_with(
-        changed=False,
+        changed=True,
         result=TEST_RESULT,
     )
 
     module.fail_json.assert_not_called()
 
 
-def test_run_passes_correct_parameters(module, mock_pin_ops):
-    mock_pin_ops.return_value = TEST_RESULT
+# host_metadata_name is missing.
+def test_run_with_missing_host(module, mock_manage_ops):
+    module.params["host_metadata_name"] = None
 
-    pin_vm.PinOpsModule.run(module)
-
-    mock_pin_ops.assert_called_once_with(
-        module,
-        module.conn,
-        TEST_AUTH_TOKEN,
-        TEST_TENANT_ID,
-        TEST_VM_ID,
-        TEST_PIN_TYPE,
+    mock_manage_ops.side_effect = Exception(
+        "host_metadata_name is required"
     )
 
+    manage_volume.ManageVolModule.run(module)
 
-def test_run_with_vm_name(module, mock_pin_ops):
-    module.params["name"] = TEST_VM_NAME
-    mock_pin_ops.return_value = TEST_RESULT
+    module.fail_json.assert_called_once()
 
-    pin_vm.PinOpsModule.run(module)
 
-    module.conn.compute.find_server.assert_called_once_with(
-        TEST_VM_NAME,
-        ignore_missing=False,
+# Verifies that fail_json is called when manage_ops raises an exception.
+def test_run_manage_operation_failure(module, mock_manage_ops):
+    mock_manage_ops.side_effect = Exception(
+        "Manage operation failed"
     )
 
-    mock_pin_ops.assert_called_once_with(
-        module,
-        module.conn,
-        TEST_AUTH_TOKEN,
-        TEST_TENANT_ID,
-        TEST_VM_ID,
-        TEST_PIN_TYPE,
+    manage_volume.ManageVolModule.run(module)
+
+    module.fail_json.assert_called_once_with(
+        msg="An unexpected error occurred: Manage operation failed",
+        changed=True,
     )
 
-
-def test_run_with_invalid_vm_id(module, mock_pin_ops):
-    module.params["id"] = "invalid_vm_id"
-    mock_pin_ops.return_value = TEST_RESULT
-
-    pin_vm.PinOpsModule.run(module)
-
-    mock_pin_ops.assert_called_once_with(
-        module,
-        module.conn,
-        TEST_AUTH_TOKEN,
-        TEST_TENANT_ID,
-        "invalid_vm_id",
-        TEST_PIN_TYPE,
-    )
-
-    module.exit_json.assert_called_once_with(
-        changed=False,
-        result=TEST_RESULT,
-    )
-
-
-@pytest.mark.parametrize(
-    "pin_type",
-    ["no_pin", "soft_pin", "hard_pin"],
-)
-def test_run_valid_pin_types(module, mock_pin_ops, pin_type):
-    module.params["pin_type"] = pin_type
-    mock_pin_ops.return_value = TEST_RESULT
-
-    pin_vm.PinOpsModule.run(module)
-
-    mock_pin_ops.assert_called_once_with(
-        module,
-        module.conn,
-        TEST_AUTH_TOKEN,
-        TEST_TENANT_ID,
-        TEST_VM_ID,
-        pin_type,
-    )
-
-    module.exit_json.assert_called_once_with(
-        changed=False,
-        result=TEST_RESULT,
-    )
-
-    module.fail_json.assert_not_called()
+    module.exit_json.assert_not_called()
